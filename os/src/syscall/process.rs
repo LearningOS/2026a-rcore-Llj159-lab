@@ -1,8 +1,15 @@
 //! Process management syscalls
 use crate::{
-    task::{exit_current_and_run_next, suspend_current_and_run_next},
+    task::{exit_current_and_run_next, get_syscall_count, suspend_current_and_run_next},
     timer::get_time_us,
 };
+
+/// TraceRequest::Read: read one byte from a user-space address.
+const TRACE_READ: usize = 0;
+/// TraceRequest::Write: write one byte to a user-space address.
+const TRACE_WRITE: usize = 1;
+/// TraceRequest::Syscall: query the syscall invocation count of the current task.
+const TRACE_SYSCALL: usize = 2;
 
 #[repr(C)]
 #[derive(Debug)]
@@ -38,8 +45,26 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     0
 }
 
-// TODO: implement the syscall
-pub fn sys_trace(_trace_request: usize, _id: usize, _data: usize) -> isize {
-    trace!("kernel: sys_trace");
-    -1
+/// syscall trace: read/write one byte of user memory, or query syscall counts
+pub fn sys_trace(trace_request: usize, id: usize, data: usize) -> isize {
+    trace!("kernel: sys_trace request {} id {:#x} data {}", trace_request, id, data);
+    // In ch3 there is no address translation yet: kernel and applications share
+    // the same physical address space, so user pointers can be accessed directly.
+    match trace_request {
+        TRACE_READ => {
+            if id == 0 {
+                return -1;
+            }
+            unsafe { core::ptr::read_volatile(id as *const u8) as isize }
+        }
+        TRACE_WRITE => {
+            if id == 0 {
+                return -1;
+            }
+            unsafe { core::ptr::write_volatile(id as *mut u8, data as u8) };
+            0
+        }
+        TRACE_SYSCALL => get_syscall_count(id),
+        _ => -1,
+    }
 }

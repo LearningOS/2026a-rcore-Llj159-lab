@@ -54,6 +54,7 @@ lazy_static! {
         let mut tasks = [TaskControlBlock {
             task_cx: TaskContext::zero_init(),
             task_status: TaskStatus::UnInit,
+            syscall_count: [0; 5],
         }; MAX_APP_NUM];
         for (i, task) in tasks.iter_mut().enumerate() {
             task.task_cx = TaskContext::goto_restore(init_app_cx(i));
@@ -135,6 +136,40 @@ impl TaskManager {
             panic!("All applications completed!");
         }
     }
+}
+
+impl TaskManager {
+    /// Record one syscall invocation for the current task.
+    pub fn record_syscall(&self, syscall_id: usize) {
+        let slot = match crate::syscall::syscall_slot(syscall_id) {
+            Some(slot) => slot,
+            None => return,
+        };
+        let mut inner = self.inner.exclusive_access();
+        let current = inner.current_task;
+        inner.tasks[current].syscall_count[slot] += 1;
+    }
+
+    /// Return the recorded syscall count of the current task.
+    pub fn get_syscall_count(&self, syscall_id: usize) -> isize {
+        let slot = match crate::syscall::syscall_slot(syscall_id) {
+            Some(slot) => slot,
+            None => return -1,
+        };
+        let inner = self.inner.exclusive_access();
+        let current = inner.current_task;
+        inner.tasks[current].syscall_count[slot] as isize
+    }
+}
+
+/// Record one syscall invocation for the current task.
+pub fn record_syscall(syscall_id: usize) {
+    TASK_MANAGER.record_syscall(syscall_id);
+}
+
+/// Return the recorded syscall count of the current task.
+pub fn get_syscall_count(syscall_id: usize) -> isize {
+    TASK_MANAGER.get_syscall_count(syscall_id)
 }
 
 /// Run the first task in task list.
