@@ -25,6 +25,21 @@ const SYSCALL_MMAP: usize = 222;
 /// trace syscall
 const SYSCALL_TRACE: usize = 410;
 
+/// Map a syscall id to its compact per-task counter slot.
+pub(crate) fn syscall_slot(id: usize) -> Option<usize> {
+    match id {
+        SYSCALL_WRITE => Some(0),
+        SYSCALL_EXIT => Some(1),
+        SYSCALL_YIELD => Some(2),
+        SYSCALL_GET_TIME => Some(3),
+        SYSCALL_SBRK => Some(4),
+        SYSCALL_MUNMAP => Some(5),
+        SYSCALL_MMAP => Some(6),
+        SYSCALL_TRACE => Some(7),
+        _ => None,
+    }
+}
+
 mod fs;
 mod process;
 
@@ -33,6 +48,9 @@ use process::*;
 
 /// handle syscall exception with `syscall_id` and other arguments
 pub fn syscall(syscall_id: usize, args: [usize; 3]) -> isize {
+    if let Some(slot) = syscall_slot(syscall_id) {
+        crate::task::with_current_task(|task| task.syscall_count[slot] += 1);
+    }
     match syscall_id {
         SYSCALL_WRITE => sys_write(args[0], args[1] as *const u8, args[2]),
         SYSCALL_EXIT => sys_exit(args[0] as i32),
