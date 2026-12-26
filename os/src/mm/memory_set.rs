@@ -318,6 +318,63 @@ impl MemorySet {
             false
         }
     }
+
+    /// Insert a new framed mapping if `[start_va, end_va)` does not overlap any existing area.
+    pub fn insert_mmap(
+        &mut self,
+        start_va: VirtAddr,
+        end_va: VirtAddr,
+        permission: MapPermission,
+    ) -> bool {
+        let start = start_va.floor();
+        let end = end_va.ceil();
+        if start >= end || self.overlaps(start, end) {
+            return false;
+        }
+        self.push(
+            MapArea::new(start_va, end_va, MapType::Framed, permission),
+            None,
+        );
+        true
+    }
+
+    /// Remove an exact mapped area `[start_va, end_va)` and release its frames.
+    pub fn remove_mmap(&mut self, start_va: VirtAddr, end_va: VirtAddr) -> bool {
+        let start = start_va.floor();
+        let end = end_va.ceil();
+        if let Some(index) = self.areas.iter().position(|area| {
+            area.vpn_range.get_start() == start && area.vpn_range.get_end() == end
+        }) {
+            let mut area = self.areas.remove(index);
+            area.unmap(&mut self.page_table);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Check whether any mapped area overlaps the VPN range `[start, end)`.
+    fn overlaps(&self, start: VirtPageNum, end: VirtPageNum) -> bool {
+        self.areas
+            .iter()
+            .any(|area| start < area.vpn_range.get_end() && area.vpn_range.get_start() < end)
+    }
+
+    /// Translate a user virtual address into a kernel-accessible byte pointer,
+    /// enforcing that the page is present, user-accessible, and has the requested R/W bit.
+    pub fn user_access_ptr(&self, vaddr: usize, write: bool) -> Option<*mut u8> {
+        let pte = self.translate(VirtAddr::from(vaddr).floor())?;
+        let flags = pte.flags();
+        if !flags.contains(PTEFlags::V) || !flags.contains(PTEFlags::U) {
+            return None;
+        }
+        let allowed = if write { PTEFlags::W } else { PTEFlags::R };
+        if !flags.contains(allowed) {
+            return None;
+        }
+        let offset = VirtAddr::from(vaddr).page_offset();
+        Some(unsafe { pte.ppn().get_bytes_array().as_mut_ptr().add(offset) })
+    }
 }
 /// map area structure, controls a contiguous piece of virtual memory
 pub struct MapArea {

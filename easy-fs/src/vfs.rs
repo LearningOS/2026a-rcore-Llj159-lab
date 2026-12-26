@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use spin::{Mutex, MutexGuard};
 /// Virtual filesystem layer over easy-fs
 pub struct Inode {
+    inode_id: u32,
     block_id: usize,
     block_offset: usize,
     fs: Arc<Mutex<EasyFileSystem>>,
@@ -17,17 +18,35 @@ pub struct Inode {
 impl Inode {
     /// Create a vfs inode
     pub fn new(
+        inode_id: u32,
         block_id: u32,
         block_offset: usize,
         fs: Arc<Mutex<EasyFileSystem>>,
         block_device: Arc<dyn BlockDevice>,
     ) -> Self {
         Self {
+            inode_id,
             block_id: block_id as usize,
             block_offset,
             fs,
             block_device,
         }
+    }
+    /// Return the inode number
+    pub fn inode_id(&self) -> u32 {
+        self.inode_id
+    }
+    /// Whether this inode is a directory
+    pub fn is_dir(&self) -> bool {
+        self.read_disk_inode(|disk_inode| disk_inode.is_dir())
+    }
+    /// Whether this inode is a regular file
+    pub fn is_file(&self) -> bool {
+        self.read_disk_inode(|disk_inode| disk_inode.is_file())
+    }
+    /// Return the hard link count of this inode
+    pub fn get_nlink(&self) -> u32 {
+        self.read_disk_inode(|disk_inode| disk_inode.nlink)
     }
     /// Call a function over a disk inode to read it
     fn read_disk_inode<V>(&self, f: impl FnOnce(&DiskInode) -> V) -> V {
@@ -52,7 +71,7 @@ impl Inode {
                 disk_inode.read_at(DIRENT_SZ * i, dirent.as_bytes_mut(), &self.block_device,),
                 DIRENT_SZ,
             );
-            if dirent.name() == name {
+            if !dirent.name().is_empty() && dirent.name() == name {
                 return Some(dirent.inode_id() as u32);
             }
         }
@@ -65,6 +84,7 @@ impl Inode {
             self.find_inode_id(name, disk_inode).map(|inode_id| {
                 let (block_id, block_offset) = fs.get_disk_inode_pos(inode_id);
                 Arc::new(Self::new(
+                    inode_id,
                     block_id,
                     block_offset,
                     self.fs.clone(),
@@ -131,6 +151,7 @@ impl Inode {
         block_cache_sync_all();
         // return inode
         Some(Arc::new(Self::new(
+            new_inode_id,
             block_id,
             block_offset,
             self.fs.clone(),
@@ -182,5 +203,73 @@ impl Inode {
             }
         });
         block_cache_sync_all();
+    }
+    /// Create a hard link `name` in this directory pointing to `target`.
+    pub fn link(&self, name: &str, target: &Inode) -> Option<()> {
+        let mut fs = self.fs.lock();
+        if self
+            .read_disk_inode(|dir| self.find_inode_id(name, dir))
+            .is_some()
+        {
+            return None;
+        }
+        target.modify_disk_inode(|inode| inode.inc_nlink());
+        self.modify_disk_inode(|dir| {
+            let file_count = (dir.size as usize) / DIRENT_SZ;
+            let new_size = (file_count + 1) * DIRENT_SZ;
+            self.increase_size(new_size as u32, dir, &mut fs);
+            let dirent = DirEntry::new(name, target.inode_id());
+            dir.write_at(
+                file_count * DIRENT_SZ,
+                dirent.as_bytes(),
+                &self.block_device,
+            );
+        });
+        block_cache_sync_all();
+        Some(())
+    }
+    /// Remove a directory entry `name`, decrementing the target's hard link count.
+    pub fn unlink(&self, name: &str) -> Option<()> {
+        let mut fs = self.fs.lock();
+        let target_id = self.read_disk_inode(|dir| self.find_inode_id(name, dir))?;
+        let removed = self.modify_disk_inode(|dir| {
+            let file_count = (dir.size as usize) / DIRENT_SZ;
+            for i in 0..file_count {
+                let mut dirent = DirEntry::empty();
+                assert_eq!(
+                    dir.read_at(i * DIRENT_SZ, dirent.as_bytes_mut(), &self.block_device),
+                    DIRENT_SZ,
+                );
+                if dirent.name() == name {
+                    dirent.as_bytes_mut().fill(0);
+                    dir.write_at(i * DIRENT_SZ, dirent.as_bytes(), &self.block_device);
+                    return true;
+                }
+            }
+            false
+        });
+        if !removed {
+            return None;
+        }
+        let (block_id, block_offset) = fs.get_disk_inode_pos(target_id);
+        let nlink = get_block_cache(block_id as usize, Arc::clone(&self.block_device))
+            .lock()
+            .modify(block_offset, |inode: &mut DiskInode| inode.dec_nlink());
+        if nlink == 0 {
+            let data_blocks = get_block_cache(block_id as usize, Arc::clone(&self.block_device))
+                .lock()
+                .modify(block_offset, |inode: &mut DiskInode| {
+                    let size = inode.size;
+                    let blocks = inode.clear_size(&self.block_device);
+                    assert_eq!(blocks.len(), DiskInode::total_blocks(size) as usize);
+                    blocks
+                });
+            for blk in data_blocks {
+                fs.dealloc_data(blk);
+            }
+            fs.dealloc_inode(target_id);
+        }
+        block_cache_sync_all();
+        Some(())
     }
 }

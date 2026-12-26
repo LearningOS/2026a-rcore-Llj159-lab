@@ -86,6 +86,8 @@ pub struct DiskInode {
     pub indirect1: u32,
     pub indirect2: u32,
     type_: DiskInodeType,
+    /// Number of hard links referring to this inode
+    pub nlink: u32,
 }
 
 impl DiskInode {
@@ -97,6 +99,17 @@ impl DiskInode {
         self.indirect1 = 0;
         self.indirect2 = 0;
         self.type_ = type_;
+        self.nlink = 1;
+    }
+    /// Decrease the hard link count and return the new value
+    pub fn dec_nlink(&mut self) -> u32 {
+        assert!(self.nlink > 0);
+        self.nlink -= 1;
+        self.nlink
+    }
+    /// Increase the hard link count
+    pub fn inc_nlink(&mut self) {
+        self.nlink += 1;
     }
     /// Whether this inode is a directory
     pub fn is_dir(&self) -> bool {
